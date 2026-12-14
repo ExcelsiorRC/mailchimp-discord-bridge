@@ -8,6 +8,8 @@ Behavior:
 - Stores the last seen feed item in KV namespace `NEWSLETTER_STATE`
 - First run does not post historical items
 - Posts only newly detected items after that
+- Skips resends with a matching title and sanitized opening summary within seven days, even when Mailchimp assigns a new URL. The cursor still advances. A changed opening or a later edition can post normally.
+- Remembers up to 100 recent newsletter identities in KV, seeded from already-seen feed items for existing deployments. Posts with missing or invalid publication dates are not suppressed by content matching.
 - Sends Discord embeds with title, link, short description, and footer `Excelsior Running Club`
 - Sanitizes Mailchimp HTML so Discord descriptions do not show CSS or raw markup
 - Removes duplicated leading titles from the description when the newsletter body starts with the same heading

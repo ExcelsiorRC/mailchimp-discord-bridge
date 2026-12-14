@@ -13,6 +13,9 @@ export interface FeedItem {
 }
 
 const LAST_SEEN_KEY = "last_seen_item_id";
+const RECENT_ITEMS_KEY = "recent_newsletter_items";
+const RESEND_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+type NewsletterIdentity = Pick<FeedItem, "title" | "description" | "pubDate">;
 const FOOTER_TEXT = "Excelsior Running Club";
 const MAX_DESCRIPTION_LENGTH = 240;
 
@@ -36,8 +39,16 @@ export async function handleScheduled(env: Env): Promise<void> {
 
   const latestItem = items[0];
   const lastSeenId = await env.NEWSLETTER_STATE.get(LAST_SEEN_KEY);
+  const savedHistory = await env.NEWSLETTER_STATE.get(RECENT_ITEMS_KEY);
+  const history: NewsletterIdentity[] = savedHistory ? JSON.parse(savedHistory) : [];
+  const remember = async (entries: NewsletterIdentity[]) => {
+    history.push(...entries.map(({ title, description, pubDate }) => ({ title, description, pubDate })));
+    history.splice(0, Math.max(0, history.length - 100));
+    await env.NEWSLETTER_STATE.put(RECENT_ITEMS_KEY, JSON.stringify(history));
+  };
 
   if (!lastSeenId) {
+    await remember([...items].reverse());
     await env.NEWSLETTER_STATE.put(LAST_SEEN_KEY, latestItem.id);
     console.log("Initialized last seen item without posting");
     return;
@@ -60,17 +71,35 @@ export async function handleScheduled(env: Env): Promise<void> {
   }
 
   if (!foundLastSeen) {
+    await remember([...items].reverse());
     await env.NEWSLETTER_STATE.put(LAST_SEEN_KEY, latestItem.id);
     console.log("Last seen item missing from current feed, advanced cursor without posting");
     return;
   }
 
+  // Seed from the already-seen feed tail so existing deployments need no KV migration.
+  await remember([...items.slice(newItems.length)].reverse());
+  let postedCount = 0;
   for (const item of [...newItems].reverse()) {
+    if (history.some(previous => isRecentResend(item, previous))) {
+      console.log(`Skipped newsletter resend: ${item.id}`);
+      continue;
+    }
     await postToDiscord(env.DISCORD_WEBHOOK_URL, item);
+    await remember([item]);
+    postedCount++;
   }
 
   await env.NEWSLETTER_STATE.put(LAST_SEEN_KEY, latestItem.id);
-  console.log(`Posted ${newItems.length} new item(s)`);
+  console.log(`Posted ${postedCount} new item(s)`);
+}
+
+function isRecentResend(item: NewsletterIdentity, previous: NewsletterIdentity): boolean {
+  const elapsed = Date.parse(item.pubDate ?? "") - Date.parse(previous.pubDate ?? "");
+  return elapsed >= 0 && elapsed <= RESEND_WINDOW_MS
+    && item.title.trim().toLowerCase() === previous.title.trim().toLowerCase()
+    && item.description === previous.description
+    && item.description !== "New newsletter item";
 }
 
 async function fetchFeedItems(feedUrl: string): Promise<FeedItem[]> {

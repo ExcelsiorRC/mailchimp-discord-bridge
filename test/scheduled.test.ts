@@ -77,6 +77,40 @@ function installFetchMock(feedXml: string) {
   };
 }
 
+test("resends with new IDs and different HTML are skipped and the cursor advances", async () => {
+  const kv = new MemoryKV();
+  await kv.put("last_seen_item_id", "original");
+  const original = { id: "original", title: "Christmas Relays", link: "https://example.com/original", description: "<p>Our holiday run is coming up!</p>", pubDate: "Fri, 11 Dec 2026 23:00:00 GMT" };
+  const resend = { ...original, id: "resend", link: "https://example.com/resend", description: "<div>Our holiday run is coming up!</div>", pubDate: "Mon, 14 Dec 2026 23:00:00 GMT" };
+  const mock = installFetchMock(createFeedXml([resend, original]));
+  try {
+    await handleScheduled(createEnv(kv));
+    assert.equal(mock.calls.filter(c => c.url === "https://discord.test/webhook").length, 0);
+    assert.equal(await kv.get("last_seen_item_id"), "resend");
+  } finally { mock.restore(); }
+});
+
+test("recent history survives feed eviction and allows changed content or later editions", async () => {
+  const kv = new MemoryKV();
+  const original = { id: "original", title: "Club news", link: "https://example.com/original", description: "<p>Our holiday run is coming up!</p>", pubDate: "Fri, 11 Dec 2026 23:00:00 GMT" };
+  let mock = installFetchMock(createFeedXml([original]));
+  try { await handleScheduled(createEnv(kv)); } finally { mock.restore(); }
+  const marker = { ...original, id: "marker", title: "Different newsletter" };
+  mock = installFetchMock(createFeedXml([marker, original]));
+  try { await handleScheduled(createEnv(kv)); } finally { mock.restore(); }
+  const resend = { ...original, id: "resend", link: "https://example.com/resend", pubDate: "Mon, 14 Dec 2026 23:00:00 GMT" };
+  const changed = { ...resend, id: "changed", link: "https://example.com/changed", description: "<p>Updated meeting location!</p>" };
+  const later = { ...original, id: "later", link: "https://example.com/later", pubDate: "Fri, 25 Dec 2026 23:00:00 GMT" };
+  mock = installFetchMock(createFeedXml([later, changed, resend, marker]));
+  try {
+    await handleScheduled(createEnv(kv));
+    const posts = mock.calls.filter(c => c.url === "https://discord.test/webhook").map(c => JSON.parse(c.init?.body as string));
+    assert.deepEqual(posts.map(p => p.embeds[0].url), [changed.link, later.link]);
+    assert.equal(posts.length, 2);
+    assert.equal(await kv.get("last_seen_item_id"), "later");
+  } finally { mock.restore(); }
+});
+
 test("handleScheduled initializes the cursor without posting on first run", async () => {
   const kv = new MemoryKV();
   const feedXml = createFeedXml([
